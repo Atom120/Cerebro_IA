@@ -46,6 +46,8 @@ public:
     void FindLedges(const ITraceProvider& trace, float x0, float y0, float x1, float y1, float z, float step) const;
 
     void PrintStatus() const;
+    // Diagnostico: vuelca `len` bytes desde `from` de cada prop_portal (CBaseEntity*), en hex.
+    void DumpPortals(int from, int len) const;
     size_t PortalCount() const { return portals_.size(); }
     void SetCamera(bool enabled) { camera_enabled_ = enabled; }
     bool CameraEnabled() const { return camera_enabled_; }
@@ -61,7 +63,8 @@ private:
     void StripHeadBob(void* player);
 
     bool NearPortal(Vec3 feet) const;
-    bool FallingOntoFloorPortal(Vec3 feet, Vec3 velocity) const;
+    bool FallingOntoFloorPortal(Vec3 feet, Vec3 velocity, Vec3* center, Vec3* normal) const;
+    void FunnelTowardPortal(source::CMoveData* mv, Vec3 center, Vec3 normal) const;
     bool NearestPortalBasis(Vec3 p, Mat3* basis) const;
     void Sync(const source::CMoveData* mv, PortalTransportHint* hint);
 
@@ -85,6 +88,7 @@ private:
     int edict_count_ = 0;
     bool portals_dirty_ = false;
     bool funnel_handover_ = false;  // Portal's movement took over to funnel a fall into a floor portal
+    bool funnel_active_ = false;    // the funnel steered last tick (keeps it on until the portal)
     int ticks_since_scan_ = 0;
     bool enabled_ = false;
     int debug_ = 0;
