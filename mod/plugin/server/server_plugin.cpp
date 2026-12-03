@@ -276,6 +276,11 @@ source::PluginResult ApertureRunnerServerPlugin::ClientCommand(void* /*pEntity*/
         faith.FindLedges(trace_provider_, v[0], v[1], v[2], v[3], v[4], v[5] > 1.0f ? v[5] : 16.0f);
         return source::kPluginStop;
     }
+    // ar_portal_dump <desde_hex> <bytes>: diagnostico de los campos de prop_portal
+    if (std::strcmp(cmd, "ar_portal_dump") == 0 && CommandArgc(args) >= 3) {
+        faith.DumpPortals(static_cast<int>(std::strtol(CommandArg(args, 1), nullptr, 16)), std::atoi(CommandArg(args, 2)));
+        return source::kPluginStop;
+    }
     if (std::strcmp(cmd, "ar_debug") == 0) {
         faith.SetDebug(arg ? std::atoi(arg) : 1);
         return source::kPluginStop;

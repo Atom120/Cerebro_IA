@@ -52,7 +52,9 @@ No hicieron falta `PlayerInfoManager002` ni `VEngineServer021`: los datos del ju
 
 | Campo | Offset | Comprobación |
 |---|---|---|
-| `CProp_Portal::m_bActivated` | 0x56A | abre y cierra con `SetActivatedState 1/0`; el cruce de portales sigue pasando en H2-06 y H3-08 |
+| `CProp_Portal::m_bActivated` | 0x4A8 | sigue a `SetActivatedState 1/0` y `Fizzle` de cada portal (`ar_portal_dump 4A8 2`, 2026-12-03). **Antes se usaba 0x56A, que es incorrecto:** solo vale 1 en el lado azul de una pareja enlazada, así que el naranja fijo de la sala 2 (`portal_red_1`) parecía cerrado y Faith chocaba con su pared |
+| `CProp_Portal::m_bIsPortal2` | 0x4A9 | 1 en todos los portales naranjas (`portal_red_*`) |
+| (enlazado) | 0x56C | 1 mientras el portal está abierto y enlazado con su pareja |
 | `CBasePlayer::m_iFOV` | 0xB38 | escribirlo cambia lo que dice `fov` en el cliente |
 | `CBasePlayer::m_vecViewOffset` | 0x320 (z en 0x328) | 64 de pie y 28 agachada |
 | `IServerUnknown::GetBaseEntity` | ranura 5 | — |

@@ -246,9 +246,11 @@ inline constexpr float kForwardSpeed = 450.0f;  // cl_forwardspeed / cl_sidespee
 // IServerUnknown slot 5: GetBaseEntity (CBaseEntity*).
 inline constexpr int kServerUnknownGetBaseEntitySlot = 5;
 // CProp_Portal::m_bActivated in Portal 19017868: found by diffing a prop_portal's memory around
-// "ent_fire <portal> SetActivatedState 1/0" (0x4A8, 0x56A and 0x56C toggle both ways; 0x56A sits in
-// the portal's own bool block). Verified by qa/scripts h2-06 / h3-08 (crossing an open portal).
-inline constexpr int kPortalActivatedOffset = 0x56A;
+// "ent_fire <portal> SetActivatedState 1/0" and Fizzle (2026-12-03, testchmb_a_00 room 2). 0x4A8 follows
+// the portal's own state; the next byte (0x4A9) is m_bIsPortal2 (1 on every orange portal).
+// NOT 0x56A (used until 2026-12-03): it is only set on the blue side of a linked pair, so a fixed orange
+// portal read as closed and Faith ran into its wall instead of through it. 0x56C is 1 while linked.
+inline constexpr int kPortalActivatedOffset = 0x4A8;
 
 // CBasePlayer fields in Portal 19017868, found by diffing the player's memory and checked against
 // the client: "fov 90" moves 0xB38 (and 0x23C8) from 75 to 90, and only writing 0xB38 changes what

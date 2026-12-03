@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "client/client_view.h"
@@ -28,6 +29,11 @@ constexpr float kFunnelMinNormalZ = 0.7f;   // portal facing up
 constexpr float kFunnelMaxHeight = 2048.0f;
 constexpr float kFunnelRadius = 64.0f;
 constexpr float kFunnelSpread = 0.5f;
+constexpr float kFunnelGravity = 600.0f;   // sv_gravity: Portal's movement does the fall
+constexpr float kFunnelMinTime = 0.05f;    // s: no huge correction in the last ticks
+constexpr float kFunnelMaxSpeed = 450.0f;  // su/s of sideways speed the funnel may ask for
+constexpr float kFunnelBlend = 0.25f;      // per tick: how much of the gap to the wanted velocity is closed
+constexpr float kFunnelMaxAccel = 1500.0f; // su/s^2: most sideways change the funnel makes
 // A jump bigger than this between ticks means the engine teleported the player.
 constexpr float kTeleportDistance = 32.0f;
 // Portal gun portals appear after ServerActivate: look for new prop_portal this often (~0.25 s).
@@ -169,10 +175,11 @@ bool FaithDriver::NearPortal(Vec3 feet) const {
 }
 
 // `velocity` is the engine's (CMoveData): while Portal's movement has the player, Faith's own state is not
-// updated, so it must not decide when the fall is over.
-bool FaithDriver::FallingOntoFloorPortal(Vec3 feet, Vec3 velocity) const {
+// updated, so it must not decide when the fall is over. On a hit, *center / *normal are the portal's.
+bool FaithDriver::FallingOntoFloorPortal(Vec3 feet, Vec3 velocity, Vec3* center, Vec3* normal_out) const {
     if (!initialized_ || velocity.z >= -1.0f) return false;
     if (!last_tick_portal_ && state_.on_ground) return false;
+    float best = 1e30f;
     for (void* portal : portals_) {
         float o[3], a[3];
         if (!PortalActive(portal) || !PortalTransform(portal, o, a)) continue;
@@ -183,9 +190,50 @@ bool FaithDriver::FallingOntoFloorPortal(Vec3 feet, Vec3 velocity) const {
         const float height = aperture_runner::Dot(d, normal);
         if (height < 0.0f || height > kFunnelMaxHeight) continue;
         const float off_axis = aperture_runner::Length(d - normal * height);
-        if (off_axis <= kFunnelRadius + kFunnelSpread * height) return true;
+        if (off_axis > kFunnelRadius + kFunnelSpread * height || height >= best) continue;
+        // Only a fall: someone flying across (e.g. shot out of a wall portal next to it) is not pulled in,
+        // or a wall portal beside a floor portal would loop the player forever.
+        const float into = -aperture_runner::Dot(velocity, normal);
+        const float sideways = aperture_runner::Length(velocity + normal * into);
+        if (debug_ >= 3) {
+            ApertureRunnerServerPlugin::LogMsg("[AR] embudo? altura=%.1f fuera_eje=%.1f hacia=%.1f lado=%.1f\n", height, off_axis,
+                                               into, sideways);
+        }
+        if (into < sideways && !funnel_active_) continue;  // once started, the funnel's own sideways push does not stop it
+        best = height;  // the nearest floor portal below
+        if (center) *center = {o[0], o[1], o[2]};
+        if (normal_out) *normal_out = normal;
     }
-    return false;
+    return best < 1e30f;
+}
+
+// Embudo propio (2026-12-03): Portal solo centra la caida si se mira al portal. Aqui la velocidad
+// paralela al portal se lleva cada tick hacia la que hace llegar al plano del portal justo en su centro,
+// mire donde mire el jugador; la entrada de movimiento se anula para que el control aereo no la desvie.
+void FaithDriver::FunnelTowardPortal(source::CMoveData* mv, Vec3 center, Vec3 normal) const {
+    const Vec3 feet{mv->m_vecAbsOrigin[0], mv->m_vecAbsOrigin[1], mv->m_vecAbsOrigin[2]};
+    Vec3 v{mv->m_vecVelocity[0], mv->m_vecVelocity[1], mv->m_vecVelocity[2]};
+    const Vec3 d = feet - center;
+    const float height = std::max(0.0f, aperture_runner::Dot(d, normal));
+    const Vec3 lateral = d - normal * height;  // from the portal centre, in the portal plane
+    // Time to fall `height` along -normal with the current speed into the portal and gravity:
+    // height = into * t + g t^2 / 2.
+    const float into = std::max(0.0f, -aperture_runner::Dot(v, normal));
+    const float g = kFunnelGravity * normal.z;
+    const float t = std::max((std::sqrt(into * into + 2.0f * g * height) - into) / g, kFunnelMinTime);
+    Vec3 want = lateral * (-1.0f / t);
+    const float want_len = aperture_runner::Length(want);
+    if (want_len > kFunnelMaxSpeed) want = want * (kFunnelMaxSpeed / want_len);
+    const Vec3 along = normal * aperture_runner::Dot(v, normal);
+    const Vec3 side = v - along;
+    Vec3 change = (want - side) * kFunnelBlend;
+    const float change_len = aperture_runner::Length(change);
+    const float max_change = kFunnelMaxAccel * source_defaults::kTickInterval;
+    if (change_len > max_change) change = change * (max_change / change_len);
+    v = along + side + change;
+    for (int i = 0; i < 3; ++i) mv->m_vecVelocity[i] = (&v.x)[i];
+    mv->m_flForwardMove = 0.0f;
+    mv->m_flSideMove = 0.0f;
 }
 
 // Basis of the portal closest to p: columns forward, left, up (Source AngleMatrix).
@@ -275,13 +323,24 @@ void FaithDriver::Process(void* game_movement, void* player, source::CMoveData* 
         aperture_runner::Length(feet - last_end_origin_) > kTeleportDistance) {
         portal_teleported_ = true;
         portal_in_origin_ = last_end_origin_;
+        funnel_active_ = false;  // out of the other portal: a new funnel must pass the fall test again
     }
     const FaithHostConfig cfg;
     const bool stuck = trace.TraceHull(feet, feet, cfg.hull_mins, cfg.hull_maxs).start_solid;
-    const bool funnel =
-        !stuck && FallingOntoFloorPortal(feet, Vec3{mv->m_vecVelocity[0], mv->m_vecVelocity[1], mv->m_vecVelocity[2]});
+    Vec3 funnel_center, funnel_normal;
+    const bool funnel = !stuck && FallingOntoFloorPortal(feet, Vec3{mv->m_vecVelocity[0], mv->m_vecVelocity[1], mv->m_vecVelocity[2]},
+                                                         &funnel_center, &funnel_normal);
+    funnel_active_ = funnel;
     if (stuck || funnel || NearPortal(feet)) {
-        if (funnel) funnel_handover_ = true;
+        if (funnel) {
+            funnel_handover_ = true;
+            FunnelTowardPortal(mv, funnel_center, funnel_normal);
+            if (debug_ >= 1) {
+                ApertureRunnerServerPlugin::LogMsg("[AR] embudo pos=(%.1f %.1f %.1f) vel=(%.1f %.1f %.1f) portal=(%.1f %.1f %.1f)\n",
+                                                   feet.x, feet.y, feet.z, mv->m_vecVelocity[0], mv->m_vecVelocity[1],
+                                                   mv->m_vecVelocity[2], funnel_center.x, funnel_center.y, funnel_center.z);
+            }
+        }
         // Let Portal carry the player through the portal (or out of a solid, CheckStuck); pick the
         // result up when the player is clear (Sync).
         if (!last_tick_portal_) {
@@ -352,8 +411,11 @@ void FaithDriver::Process(void* game_movement, void* player, source::CMoveData* 
 // shake as a delta that is taken back next tick. The Skill Roll somersault is left out: the engine
 // clamps view pitch to +-89 degrees.
 void FaithDriver::ApplyCamera(const FaithStepResult& r) {
+    // Sin sacudida al aterrizar (2026-12-03): el cabeceo oscilante se notaba como un rebote en cada caida.
+    camera::CameraParams params;
+    params.land_shake_pitch = 0.0f;
     const camera::CameraOutput co =
-        camera::UpdateCamera(camera_, state_, r.events, r.impact_speed, source_defaults::kTickInterval);
+        camera::UpdateCamera(camera_, state_, r.events, r.impact_speed, source_defaults::kTickInterval, params);
     if (!camera_enabled_) {
         RestorePlayerView();
         return;
@@ -524,6 +586,26 @@ void FaithDriver::PrintStatus() const {
         ApertureRunnerServerPlugin::LogMsg("[AR] portal %u: abierto=%d pos=(%.1f %.1f %.1f) ang=(%.1f %.1f %.1f)\n",
                                            static_cast<unsigned>(i), PortalActive(portals_[i]) ? 1 : 0, o[0], o[1], o[2],
                                            an[0], an[1], an[2]);
+    }
+}
+
+void FaithDriver::DumpPortals(int from, int len) const {
+    len = std::clamp(len, 1, 1024);
+    for (size_t i = 0; i < portals_.size(); ++i) {
+        char line[4096];
+        int n = std::snprintf(line, sizeof(line), "[AR-DUMP] %u", static_cast<unsigned>(i));
+#ifdef _WIN32
+        __try {
+            void** vt = *reinterpret_cast<void***>(portals_[i]);
+            const unsigned char* e = static_cast<const unsigned char*>(
+                reinterpret_cast<PtrFn>(vt[source::kServerUnknownGetBaseEntitySlot])(portals_[i]));
+            for (int k = 0; e && k < len && n < static_cast<int>(sizeof(line)) - 4; ++k)
+                n += std::snprintf(line + n, sizeof(line) - n, " %02x", e[from + k]);
+        } __except (1) {
+            n += std::snprintf(line + n, sizeof(line) - n, " ?");
+        }
+#endif
+        ApertureRunnerServerPlugin::LogMsg("%s\n", line);
     }
 }
 
